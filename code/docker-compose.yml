@@ -1,0 +1,96 @@
+version: '3.8'
+
+services:
+  app:
+    build: ./backend
+    ports:
+      - "8080:8080"
+    depends_on:
+      - postgres
+      - redis
+      - redpanda
+      - minio
+    environment:
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/smartlearn
+      - SPRING_DATASOURCE_USERNAME=smart
+      - SPRING_DATASOURCE_PASSWORD=smartpass
+    volumes:
+      - ./backend/logs:/app/logs
+
+  postgres:
+    image: postgres:15
+    environment:
+      - POSTGRES_USER=smart
+      - POSTGRES_PASSWORD=smartpass
+      - POSTGRES_DB=smartlearn
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./postgres/init-db.sh:/docker-entrypoint-initdb.d/init-db.sh
+
+  redis:
+    image: redis:7
+    ports:
+      - "6379:6379"
+
+  redpanda:
+    image: vectorized/redpanda:latest
+    command: ["redpanda", "start", "--overprovisioned", "--smp", "1", "--memory", "1G", "--reserve-memory", "0M", "--node-id", "0", "--kafka-addr", "PLAINTEXT://0.0.0.0:9092"]
+    ports:
+      - "9092:9092"
+    environment:
+      - REDPANDA_AUTO_CREATE_TOPICS=true
+    volumes:
+      - redpanda-data:/var/lib/redpanda/data
+
+  minio:
+    image: minio/minio
+    command: server /data
+    environment:
+      - MINIO_ROOT_USER=minioadmin
+      - MINIO_ROOT_PASSWORD=minioadmin
+    ports:
+      - "9000:9000"
+    volumes:
+      - minio-data:/data
+
+  ai-service:
+    build: ./ai-service
+    ports:
+      - "8001:8001"
+    depends_on:
+      - postgres
+      - redpanda
+    environment:
+      - MODEL=local
+      - AI_SERVICE_DATABASE_URL=postgresql://smart:smartpass@postgres:5432/smartlearn
+      - AI_SERVICE_LLM_MODEL=deepseeek-ve-pro
+      - AI_SERVICE_LLM_BASE_URL=${AI_SERVICE_LLM_BASE_URL:-}
+      - AI_SERVICE_LLM_API_KEY=${AI_SERVICE_LLM_API_KEY:-}
+
+  worker:
+    build: ./ai-service
+    command: ["python","worker.py"]
+    depends_on:
+      - redpanda
+      - minio
+      - postgres
+    environment:
+      - AI_SERVICE_DATABASE_URL=postgresql://smart:smartpass@postgres:5432/smartlearn
+      - AI_SERVICE_LLM_MODEL=deepseeek-ve-pro
+      - AI_SERVICE_LLM_BASE_URL=${AI_SERVICE_LLM_BASE_URL:-}
+      - AI_SERVICE_LLM_API_KEY=${AI_SERVICE_LLM_API_KEY:-}
+
+  front:
+    build: ./front
+    ports:
+      - "3000:3000"
+
+  admin:
+    build: ./admin
+    ports:
+      - "3001:3000"
+
+volumes:
+  postgres-data:
+  minio-data:
+  redpanda-data:

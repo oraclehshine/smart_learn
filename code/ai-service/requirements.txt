@@ -1,0 +1,7 @@
+fastapi
+uvicorn[standard]
+requests
+psycopg[binary]
+pydantic-settings
+mcp>=1.0,<2
+PyYAML>=6,<7

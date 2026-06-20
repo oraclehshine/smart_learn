@@ -1,0 +1,7 @@
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+.npm-cache/
+*.log
+config/mcp_servers.local.yaml

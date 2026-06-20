@@ -1,0 +1,52 @@
+# 项目文档不提交，包括任意层级的 doc 目录。
+doc/
+**/doc/
+
+# 环境变量和本地密钥配置不提交。
+.env
+.env.*
+**/.env
+**/.env.*
+
+# Python 虚拟环境、缓存和测试产物。
+.venv/
+venv/
+**/.venv/
+**/venv/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+**/.pytest_cache/
+.coverage
+htmlcov/
+
+# Node.js 依赖和本地 npm 缓存。
+node_modules/
+**/node_modules/
+.npm-cache/
+**/.npm-cache/
+dist/
+**/dist/
+build/
+**/build/
+
+# Java / Maven 构建产物。
+target/
+**/target/
+*.class
+
+# IDE 与操作系统本地文件。
+.vscode/
+.idea/
+*.code-workspace
+.DS_Store
+Thumbs.db
+
+# MCP 本机配置包含路径、命令或连接信息，只提交代码中的配置模型。
+**/config/mcp_servers.local.yaml
+
+# 本地日志和临时文件。
+*.log
+*.tmp
+*.temp

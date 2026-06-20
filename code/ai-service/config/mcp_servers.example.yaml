@@ -1,0 +1,65 @@
+servers:
+  - name: filesystem
+    enabled: false
+    transport: stdio
+    command: npx.cmd
+    args:
+      - --yes
+      - --cache
+      - "F:/smart_learn/smart_learn/code/ai-service/.npm-cache"
+      - "@modelcontextprotocol/server-filesystem@2026.1.14"
+      - "F:/smart_learn/smart_learn/code/ai-service/doc"
+    env_names: []
+    allowed_tools:
+      - list_directory
+      - read_text_file
+      - get_file_info
+      - search_files
+      - list_allowed_directories
+    denied_tools:
+      - write_file
+      - edit_file
+      - create_directory
+      - move_file
+    tool_risk_levels:
+      list_directory: read_only
+      read_text_file: read_only
+      get_file_info: read_only
+      search_files: read_only
+      list_allowed_directories: read_only
+    default_risk_level: sensitive_write
+    timeout_seconds: 30
+    max_response_bytes: 1048576
+
+  - name: playwright
+    enabled: false
+    transport: stdio
+    command: npx.cmd
+    args:
+      - --yes
+      - --cache
+      - "F:/smart_learn/smart_learn/code/ai-service/.npm-cache"
+      - "@playwright/mcp@<审核后固定版本>"
+    env_names: []
+    allowed_tools: []
+    denied_tools: []
+    default_risk_level: external_network
+    timeout_seconds: 40
+    max_response_bytes: 2097152
+
+  - name: postgres
+    enabled: false
+    transport: stdio
+    command: uvx
+    args:
+      - "<审核后固定包和只读参数>"
+    env_names:
+      - AI_SERVICE_MCP_POSTGRES_DSN
+    allowed_tools:
+      - query
+    denied_tools: []
+    tool_risk_levels:
+      query: read_only
+    default_risk_level: sensitive_write
+    timeout_seconds: 20
+    max_response_bytes: 1048576
