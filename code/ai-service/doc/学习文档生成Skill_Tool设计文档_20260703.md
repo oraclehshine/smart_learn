@@ -24,7 +24,7 @@
 
 - web_search 搜索结果不直接原文照搬，需 LLM 整合改写
 - MCP Tool 不可用时自动降级（mermaid 图 → 文字描述，pandoc → 仅 Markdown）
-- 文档保存为 content_assets 记录（asset_type = `learning_document`），正文存 MinIO
+- 文档保存到本地 `data/files/documents/` 目录（Markdown + 可选 PDF）
 
 ---
 
@@ -294,7 +294,7 @@ class LearningDocumentGenerationSkill(BaseSkill):
             "title": title,
             "status": "saved",
             "preview_markdown": markdown[:500],
-            "oss_keys": saved.data["oss_keys"],
+            "file_paths": saved.data["file_paths"],
             "has_pdf": pdf is not None,
             "has_diagram": diagram is not None,
         }
@@ -473,63 +473,56 @@ result = guard.run_tool(pandoc_tool, {
 
 ### 5.7 save_learning_document（新增）
 
-**职责**：用户确认后将文档（MD + PDF + 配图）上传 MinIO，写 content_assets 索引。
+**职责**：用户确认后将文档（MD + PDF + 配图）保存到本地文件系统 + SQLite。
 
 ```python
 class SaveLearningDocumentTool(BaseTool):
     name = "save_learning_document"
-    is_sensitive = True  # 写入 MinIO + DB，需 ToolGuard 授权
+    is_sensitive = True  # 写入本地文件 + SQLite，需 ToolGuard 授权
 
     def run(self, arguments: dict) -> ToolResult:
         doc_id = f"doc_{uuid4().hex[:12]}"
         title = arguments["title"]
         markdown = arguments["markdown"]
-        bucket = "smartlearn"
+        file_store = FileStore()
 
-        # 1. 上传 Markdown
-        oss_key_md = oss_service.upload(
-            bucket, f"learning_documents/{doc_id}/document.md", markdown
-        )
+        # 1. 保存 Markdown 到本地文件
+        md_path = file_store.save_markdown("documents", f"{doc_id}", markdown)
 
-        # 2. 上传 PDF（可选）
-        oss_key_pdf = None
+        # 2. 保存 PDF（可选）
+        pdf_path = None
         if arguments.get("pdf_bytes"):
-            oss_key_pdf = oss_service.upload(
-                bucket, f"learning_documents/{doc_id}/document.pdf",
-                arguments["pdf_bytes"]
-            )
+            pdf_path = file_store.base / "documents" / doc_id / "document.pdf"
+            pdf_path.parent.mkdir(parents=True, exist_ok=True)
+            pdf_path.write_bytes(arguments["pdf_bytes"])
 
-        # 3. 上传配图（可选）
-        oss_key_diagram = None
+        # 3. 保存配图（可选）
+        diagram_path = None
         if arguments.get("diagram_png"):
-            oss_key_diagram = oss_service.upload(
-                bucket, f"learning_documents/{doc_id}/diagram.png",
-                arguments["diagram_png"]
-            )
+            diagram_path = file_store.base / "documents" / doc_id / "diagram.png"
+            diagram_path.parent.mkdir(parents=True, exist_ok=True)
+            diagram_path.write_bytes(arguments["diagram_png"])
 
-        # 4. 写 content_assets 索引
-        content_asset_repo.create({
+        # 4. 写 SQLite 索引记录
+        log_repo.create_operation_log({
             "asset_type": "learning_document",
-            "biz_type": "learning_document",
+            "doc_id": doc_id,
             "title": title,
-            "bucket_name": bucket,
-            "object_key": oss_key_md,
+            "file_path": str(md_path),
             "knowledge_point_ids": arguments.get("knowledge_point_ids", []),
             "metadata": {
-                "oss_key_pdf": oss_key_pdf,
-                "oss_key_diagram": oss_key_diagram,
+                "pdf_path": str(pdf_path) if pdf_path else None,
+                "diagram_path": str(diagram_path) if diagram_path else None,
                 "user_id": arguments.get("user_id"),
-                "user_profile_id": arguments.get("user_profile_id"),
             },
-            "created_by": arguments.get("user_id"),
         })
 
         return ToolResult(success=True, status="executed", data={
             "doc_id": doc_id,
-            "oss_keys": {
-                "markdown": oss_key_md,
-                "pdf": oss_key_pdf,
-                "diagram": oss_key_diagram,
+            "file_paths": {
+                "markdown": str(md_path),
+                "pdf": str(pdf_path) if pdf_path else None,
+                "diagram": str(diagram_path) if diagram_path else None,
             }
         })
 ```
@@ -709,7 +702,7 @@ graph TD
 
 | Tool | 敏感原因 | 授权方式 |
 |------|---------|---------|
-| `save_learning_document` | 写 MinIO + DB | 用户确认后执行 |
+| `save_learning_document` | 写本地文件 + SQLite | 用户确认后执行 |
 | `web_search` | 只读外部 API | 无需授权 |
 | `query_question_bank` | 只读本地 DB | 无需授权 |
 | `generate_learning_document` | LLM 调用（无副作用） | 无需授权 |
@@ -718,20 +711,18 @@ graph TD
 
 ---
 
-## 8. 需要新增的表
+## 8. 存储说明
 
-**无需新建表**。复用 `content_assets` 即可：
+学习文档使用本地文件系统 + SQLite 操作日志记录：
 
-| content_assets 字段 | 学习文档场景的填充值 |
-|---------------------|-------------------|
-| `asset_type` | `learning_document` |
-| `biz_type` | `learning_document` |
-| `title` | 文档标题，如"小明学习函数单调性的学习文档" |
-| `bucket_name` | `smartlearn` |
-| `object_key` | `learning_documents/{doc_id}/document.md` |
-| `knowledge_point_ids` | 关联的知识点 UUID 数组 |
-| `metadata` | `{oss_key_pdf, oss_key_diagram, user_id, user_profile_id}` |
-| `text_excerpt` | Markdown 前 200 字摘录 |
+| 存储内容 | 位置 |
+|---------|------|
+| Markdown 文档 | `data/files/documents/{doc_id}/document.md` |
+| PDF 导出 | `data/files/documents/{doc_id}/document.pdf` |
+| 配图 | `data/files/documents/{doc_id}/diagram.png` |
+| 索引记录 | SQLite `operation_logs` 表 |
+
+无需新建独立的数据表，复用 SQLite 操作日志表即可追踪文档生成记录。
 
 ---
 
@@ -754,10 +745,9 @@ graph TD
 | 组件 | 共用方式 |
 |------|---------|
 | `query_question_bank` Tool | 同一份实现，不同 Skill 各自调用 |
-| `content_assets` 表 | asset_type 区分：`paper` vs `learning_document` |
-| MinIO bucket | 同一个 `smartlearn`，路径不同：`papers/` vs `learning_documents/` |
-| `student_profiles` | 同一个 user_info 注入逻辑 |
+| `teacher_profiles` | 同一个 user_info 注入逻辑 |
 | `web_search` | 完全共用 |
+| `FileStore` | 同一实例，路径不同：`papers/` vs `documents/` |
 
 ---
 

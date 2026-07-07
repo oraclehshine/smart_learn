@@ -18,7 +18,7 @@
 | 答案解析 | 每道题附带详细解析（解题步骤、关键公式、常见误区） |
 | 自动组卷 | 从题库中按约束条件筛选题目，未命中时调用 LLM 生成新题 |
 | 缺参反问 | 需求中缺少难度、题量、知识点等关键参数时，生成澄清问题向用户提问 |
-| 用户确认保存 | 试卷生成后先预览，用户接受后才持久化到 OSS 和数据库 |
+| 用户确认保存 | 试卷生成后先预览，教师接受后才持久化到本地 `data/papers/` |
 | 特殊考试模板 | 中考、高考等有固定题型的标准化考试，使用独立 Skill + 固定模板生成 |
 | 输出格式 | JSON 结构化试卷 + Markdown 可打印版本 |
 
@@ -28,7 +28,7 @@
 - Skill 层通过 ToolGuard 调用所有 Tool，敏感 Tool 自动进入授权流程
 - LLM 生成题目时附带 `source: "llm_generated"` 标记，与题库抽题区分
 - 试卷保存仅在用户确认后执行，不自动入库
-- 长耗时组卷任务通过 Kafka 异步执行，同步接口返回 task_id
+- 长耗时组卷任务通过 Agent 循环 + SSE 流式返回进度，用户可实时查看
 
 ---
 
@@ -62,7 +62,7 @@
 | 字段 | 来源 | 注入位置 |
 | --- | --- | --- |
 | `user_id` | `QueryRequest.user_id` | `QueryService.handle_query()` 透传 |
-| `user_profile_id` | 后端根据 `user_id` 查询 `student_profiles` 表 | `QueryService` 扩展查询 |
+| `user_profile_id` | 后端根据 `user_id` 查询 `teacher_profiles` 表 | `QueryService` 扩展查询 |
 | `user_info` | 后端查询结果摘要 | `QueryService` 扩展查询 |
 
 `QueryService` 当前只透传 `req.user_id`。需要扩展：在组装 `context` 前查询用户画像，将 `user_profile_id` 和 `user_info` 加入 `context`，再传给 `agent.run(context)`。
@@ -1015,7 +1015,7 @@ class GetExamTemplateTool(BaseTool):
 
 ### 6.4 query_question_bank（新增）
 
-**职责**：查询 PostgreSQL `questions` 表，返回候选题目。
+**职责**：查询 SQLite `questions` 表，返回候选题目。
 
 ```
 class QueryQuestionBankTool(BaseTool):
@@ -1054,7 +1054,7 @@ class QueryQuestionBankTool(BaseTool):
 
 ### 6.9 save_paper（新增——用户确认后保存）
 
-**职责**：用户接受试卷后，将试卷写入 `papers` 表、上传 OSS、写 `content_assets` 索引。
+**职责**：用户接受试卷后，将试卷写入 SQLite `papers` 表 + 本地文件系统。
 因为涉及写入操作，`is_sensitive = True`，需经 ToolGuard 授权。
 
 ```
@@ -1070,20 +1070,18 @@ class SavePaperTool(BaseTool):
         user_id = arguments["user_id"]
         user_profile_id = arguments.get("user_profile_id")
 
-        # 1. 上传 JSON 和 Markdown 到 MinIO/OSS
-        oss_key_json = oss_service.upload(f"papers/{paper_id}/paper.json", paper_json)
-        oss_key_md = oss_service.upload(f"papers/{paper_id}/paper.md", markdown)
+        # 1. 保存 JSON 和 Markdown 到本地文件系统
+        file_store = FileStore()
+        json_path = file_store.save_json("papers", paper_id, paper_json)
+        md_path = file_store.save_markdown("papers", f"{paper_id}_answer", markdown)
 
-        # 2. 写入 papers 表
+        # 2. 写入 papers 表 (SQLite via SQLAlchemy)
         paper_repo.create(paper_id, title, paper_json, markdown,
-                          oss_key_json, oss_key_md, user_id)
-
-        # 3. 写入 content_assets 索引
-        content_asset_repo.create(kind="paper", asset_id=paper_id, ...)
+                          str(json_path), str(md_path), user_id)
 
         return ToolResult(success=True, status="executed",
                           data={"paper_id": paper_id,
-                                "oss_key": oss_key_json,
+                                "file_path": str(json_path),
                                 "saved_at": datetime.utcnow().isoformat()}, ...)
 ```
 
@@ -1109,23 +1107,25 @@ class SavePaperTool(BaseTool):
 
 ## 7. 数据模型
 
+> 当前项目使用 SQLite（SQLAlchemy ORM）。以下为 SQLite 表结构，后续可无缝迁移至 PostgreSQL。
+
 ### 7.1 questions（题库表）
 
 ```sql
 CREATE TABLE questions (
-    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    knowledge_point_id UUID NOT NULL REFERENCES knowledge_points(id),
-    question_type   VARCHAR(32) NOT NULL,  -- choice / fill_blank / short_answer / proof / multi_choice
-    difficulty      VARCHAR(16) NOT NULL,  -- basic / medium / hard
-    content         TEXT NOT NULL,         -- 题干（Markdown / LaTeX）
-    answer          JSONB,                 -- {"correct": "B", "steps": [...], "explanation": "..."}
-    options         JSONB,                 -- 选择题选项 [{"key":"A","text":"..."}]
+    id              TEXT PRIMARY KEY,
+    knowledge_point_id TEXT NOT NULL REFERENCES knowledge_points(id),
+    question_type   TEXT NOT NULL,  -- choice / fill_blank / short_answer / proof / multi_choice
+    difficulty      TEXT NOT NULL,  -- basic / medium / hard
+    content         TEXT NOT NULL,  -- 题干（Markdown / LaTeX）
+    answer_json     TEXT,           -- JSON
+    options_json    TEXT,           -- 选择题选项 JSON
     score           INTEGER DEFAULT 0,
-    source          VARCHAR(32) DEFAULT 'manual',  -- manual / llm_generated / imported
+    source          TEXT DEFAULT 'manual',  -- manual / llm_generated / imported
     usage_count     INTEGER DEFAULT 0,
-    last_used_at    TIMESTAMPTZ,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+    last_used_at    TEXT,
+    created_at      TEXT DEFAULT (datetime('now')),
+    updated_at      TEXT DEFAULT (datetime('now'))
 );
 CREATE INDEX idx_questions_kp ON questions(knowledge_point_id);
 CREATE INDEX idx_questions_type_diff ON questions(question_type, difficulty);
@@ -1135,24 +1135,24 @@ CREATE INDEX idx_questions_type_diff ON questions(question_type, difficulty);
 
 ```sql
 CREATE TABLE papers (
-    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    title           VARCHAR(256) NOT NULL,
-    subject         VARCHAR(64) NOT NULL DEFAULT 'math',
-    grade           VARCHAR(32),
-    exam_type       VARCHAR(32),              -- NULL=通用 / gaokao / zhongkao
+    id              TEXT PRIMARY KEY,
+    title           TEXT NOT NULL,
+    subject         TEXT NOT NULL DEFAULT 'math',
+    grade           TEXT,
+    exam_type       TEXT,              -- NULL=通用 / gaokao / zhongkao
     total_score     INTEGER NOT NULL,
     time_limit_minutes INTEGER,
-    content_json    JSONB NOT NULL,           -- 试卷结构化数据（学生版快照）
-    answer_json     JSONB,                   -- 参考答案与解析（教师版）
-    markdown        TEXT,                     -- 可打印 Markdown
-    oss_key_json    VARCHAR(512),
-    oss_key_md      VARCHAR(512),
-    question_ids    UUID[] NOT NULL,          -- 关联题目 ID 列表
-    knowledge_coverage JSONB,                -- 知识点覆盖统计
-    difficulty_distribution JSONB,           -- 实际难度分布
-    status          VARCHAR(16) DEFAULT 'preview',  -- preview / saved / archived
-    created_by      VARCHAR(64),             -- user_id
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+    content_json    TEXT NOT NULL,     -- 试卷结构化数据（学生版快照）
+    answer_json     TEXT,              -- 参考答案与解析（教师版）
+    markdown        TEXT,              -- 可打印 Markdown
+    file_path_json  TEXT,              -- 本地 JSON 文件路径
+    file_path_md    TEXT,              -- 本地 Markdown 文件路径
+    question_ids_json TEXT NOT NULL,   -- 关联题目 ID 列表 JSON
+    knowledge_coverage_json TEXT,      -- 知识点覆盖统计
+    difficulty_distribution_json TEXT, -- 实际难度分布
+    status          TEXT DEFAULT 'preview',  -- preview / saved / archived
+    created_by      TEXT,              -- user_id
+    created_at      TEXT DEFAULT (datetime('now'))
 );
 ```
 
@@ -1160,15 +1160,15 @@ CREATE TABLE papers (
 
 ```sql
 CREATE TABLE exam_templates (
-    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    exam_type       VARCHAR(32) NOT NULL,     -- gaokao / zhongkao
-    variant         VARCHAR(32) NOT NULL DEFAULT 'default',  -- new_gaokao / national_i / ...
-    grade           VARCHAR(32),
-    subject         VARCHAR(64) NOT NULL DEFAULT 'math',
-    template_json   JSONB NOT NULL,           -- 题型结构、分值、难度分布
-    knowledge_points JSONB NOT NULL,          -- 考纲知识点 ID 列表
-    is_active       BOOLEAN DEFAULT true,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+    id              TEXT PRIMARY KEY,
+    exam_type       TEXT NOT NULL,     -- gaokao / zhongkao
+    variant         TEXT NOT NULL DEFAULT 'default',  -- new_gaokao / national_i / ...
+    grade           TEXT,
+    subject         TEXT NOT NULL DEFAULT 'math',
+    template_json   TEXT NOT NULL,     -- 题型结构、分值、难度分布
+    knowledge_points_json TEXT NOT NULL,  -- 考纲知识点 ID 列表 JSON
+    is_active       INTEGER DEFAULT 1,
+    created_at      TEXT DEFAULT (datetime('now'))
 );
 ```
 
@@ -1184,7 +1184,7 @@ CREATE TABLE exam_templates (
 
 | Tool | 敏感原因 | 授权方式 |
 | --- | --- | --- |
-| `save_paper` | 写 DB + OSS，数据持久化 | ToolGuard 拦截，用户确认后执行 |
+| `save_paper` | 写 SQLite + 本地文件，数据持久化 | ToolGuard 拦截，用户确认后执行 |
 | `query_question_bank` | 只读 | 无需授权 |
 
 ### 8.2 生成内容标记
@@ -1201,7 +1201,7 @@ LLM 生成的题目（`source: "llm_generated"`）在试卷 Markdown 中用 `[AI
 | LLM 不可用 | `parse_paper_requirements` 退回规则解析；`generate_questions` 返回空 gaps；`generate_answers` 返回仅含正确答案无解析 |
 | 题库中某知识点无候选 | `select_questions` 产生缺口 → `generate_questions` LLM 补题 |
 | 模板未找到 | `get_exam_template` 返回 error，Skill 降级为通用 `paper_generation` |
-| OSS 写入失败 | `save_paper` 返回 failure，前端提示用户稍后重试 |
+| 本地文件写入失败 | `save_paper` 返回 failure，前端提示用户稍后重试 |
 | 用户拒绝试卷 | 不生成本地数据，`paper_id` 对应的预览数据在内存中过期 |
 
 ---
@@ -1211,7 +1211,7 @@ LLM 生成的题目（`source: "llm_generated"`）在试卷 Markdown 中用 `[AI
 | 阶段 | 内容 | 涉及文件 |
 | --- | --- | --- |
 | Phase 1 | `QueryService` 扩展：注入 `user_profile_id` 和 `user_info` 到 context | `app/services/query_service.py` |
-| Phase 2 | 新增 `questions` / `papers` / `exam_templates` 迁移 + Repository | `script/db/migration/`, `app/db/repositories/` |
+| Phase 2 | 新增 `questions` / `papers` / `exam_templates` SQLAlchemy 模型 + Repository | `app/storage/models.py`, `app/storage/*_repo.py` |
 | Phase 3 | 实现 8 个 Tool | `app/tools/paper_tools.py` |
 | Phase 4 | 重写 `PaperGenerationSkill` + 新增 `GaokaoPaperGenerationSkill`、`ZhongkaoPaperGenerationSkill` | `app/skills/paper_generation.py`, `app/skills/gaokao_paper_generation.py`, `app/skills/zhongkao_paper_generation.py` |
 | Phase 5 | 扩展 `MathAgent` 路由（exam_type 分支 + save_paper 分支） | `app/agents/math_agent.py` |

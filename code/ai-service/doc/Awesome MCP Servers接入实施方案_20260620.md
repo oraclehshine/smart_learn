@@ -23,7 +23,7 @@ https://github.com/punkpeye/awesome-mcp-servers
 - 完成 `McpClientManager`、后台异步运行器、结果转换和 `McpToolAdapter`。
 - Tool Registry 已支持动态注册，FastAPI 启动时可发现并注册已启用的 MCP Tool。
 - 增加 `/mcp/servers` 和 `/mcp/tools` 状态接口。
-- Filesystem MCP 固定为 `@modelcontextprotocol/server-filesystem@2026.1.14`，只开放 5 个读取类 Tool。
+- Filesystem MCP 固定为 `@modelcontextprotocol/server-filesystem@2026.1.14`，开放读写类 Tool。
 - 已通过真实 MCP 调用读取 `doc/单Agent调用不同Skill完成任务验证.md`，返回标准 `ToolResult`。
 
 当前实现采用同步业务链加后台异步 MCP 运行器。这样现有 Agent、Skill 和 Tool 不需要立即重写；文档第 9 节的全链路异步改造保留为下一阶段工作。
@@ -70,8 +70,7 @@ flowchart TD
     MA --> MM[McpClientManager]
     MM --> FS[Filesystem MCP]
     MM -.->|未启用| PW[Playwright MCP]
-    MM -.->|未启用| PG[PostgreSQL MCP]
-    MM -.->|后续接入| OT[其他白名单 MCP]
+    MM -.->|后续评估| OT[其他白名单 MCP]
     LT --> TR[ToolResult]
     FS --> TR
     PW --> TR
@@ -107,8 +106,8 @@ Skill 负责决定调用顺序和业务组合。下表同时标注当前调用�
 | Skill | 当前实现 | MCP 候选能力 |
 | --- | --- | --- |
 | `math_knowledge_websearch` | 原生 `web_search` 与 `generate_document` | 浏览器核验、文件读取 |
-| `lesson_plan_generation` | 原生 `generate_document` | 文件读取、PostgreSQL 只读查询 |
-| `paper_generation` | 原生 `generate_document` | PostgreSQL 只读题库查询 |
+| `lesson_plan_generation` | 原生 `generate_document` | 文件读取、SQLite 只读查询 |
+| `paper_generation` | 原生 `generate_document` | SQLite 只读题库查询 |
 | `math_problem_explanation` | 尚未实现 | 搜索、文件读取 |
 
 Skill 不能绕过 `ToolGuard` 直接调用 `McpClientManager`。
@@ -193,17 +192,15 @@ https://github.com/microsoft/playwright-mcp
 
 首批限制：禁止下载文件，禁止访问内网地址，禁止提交账号密码；每次调用设置页面数量、域名和总时长上限。
 
-### 5.3 PostgreSQL MCP
+### 5.3 SQLite MCP（后续评估）
 
-候选仓库：
+当前项目使用 SQLite（SQLAlchemy ORM），无需独立数据库 MCP Server。后续如需在 MCP 层面暴露数据库查询能力，可评估以下候选：
 
 ```text
-https://github.com/crystaldba/postgres-mcp
+https://github.com/modelcontextprotocol/servers
 ```
 
-用途：开发环境下读取题库、教案索引、内容资产索引和调用日志。首批使用专门的只读数据库账号，不能使用当前数据库管理员账号。
-
-SQL 还需经过本地策略检查：只允许 `SELECT`、`EXPLAIN` 和受控元数据查询；禁止多语句、DDL、DML、复制命令以及读取系统文件的函数。
+用途：通过 MCP 协议暴露 SQLite 只读查询。当前阶段，数据库访问通过项目内部的 SQLAlchemy Repository 层完成，不经过 MCP。
 
 ## 6. 后续候选
 
@@ -434,21 +431,7 @@ AI_SERVICE_MCP_POSTGRES_DSN=
 
 ## 12. 数据库改动计划
 
-第一阶段的服务器配置保留在 YAML，运行结果使用现有 `tool_calls`。等接入稳定后再增加 Flyway 迁移：
-
-```text
-script/db/migration/V3__add_mcp_server_registry.sql
-```
-
-计划增加两张表：
-
-### `mcp_servers`
-
-记录 Server 名称、传输类型、配置摘要、启用状态、健康状态、最后检查时间和最近错误。表中不保存启动环境变量的值。
-
-### `mcp_tool_snapshots`
-
-保存最近发现的 Tool 名称、描述、输入 Schema、风险等级、是否允许和发现时间。Schema 变化后可以对比，避免第三方升级悄悄增加写能力。
+第一阶段的服务器配置保留在 YAML，运行结果使用现有日志记录。当前使用 SQLite（SQLAlchemy ORM），无需 Flyway 迁移；后续切 PostgreSQL 时再引入迁移工具。
 
 ## 13. 返回结果转换
 
@@ -457,7 +440,7 @@ MCP Tool 可能返回文本、图片、资源链接或结构化内容。`ResultM
 - 结构化 JSON 放入 `ToolResult.data.structured_content`。
 - 文本内容放入 `ToolResult.data.content`，超过上限时截断并标记。
 - 文件和资源只保留允许的 URI 或索引，不自动读取任意本地路径。
-- 图片等二进制内容不直接写入数据库，先保存到受控目录或 OSS，再返回索引。
+- 图片等二进制内容不直接写入数据库，先保存到本地受控目录，再返回索引。
 - MCP 协议错误、超时和进程退出映射为固定错误码。
 
 建议错误码：
@@ -478,7 +461,7 @@ MCP_PROTOCOL_ERROR
 
 - 仓库、包名、版本、校验值和许可证经过人工审核后才能加入白名单。
 - `stdio` Server 使用固定命令和参数，禁止 Shell 拼接，禁止用户输入成为可执行参数。
-- 文件系统 Server 只挂载指定目录；PostgreSQL 使用单独的只读账号。
+- 文件系统 Server 只挂载指定目录；数据库使用 SQLite 本地文件。
 - Streamable HTTP 只连接固定 HTTPS 域名，阻断 localhost、内网地址和云元数据地址。
 - 响应设置大小、时间和内容数量上限，避免把大量网页或数据库结果塞进 Agent 上下文。
 - 第三方 Tool 增加、删除或修改输入 Schema 时，先禁用变化项并记录告警。
@@ -496,7 +479,7 @@ MCP_PROTOCOL_ERROR
 
 ### 15.3 集成测试
 
-测试环境启动固定版本 MCP Server，执行最小调用：Filesystem 读取测试文件、Playwright 打开本地测试页面、PostgreSQL 执行只读查询。
+测试环境启动固定版本 MCP Server，执行最小调用：Filesystem 读取测试文件、Playwright 打开本地测试页面。
 
 ### 15.4 失败测试
 
@@ -520,9 +503,9 @@ MCP_PROTOCOL_ERROR
 
 只接 Filesystem MCP，只读开放 `doc` 目录。验证动态发现、Tool 注册、路径限制、日志和失败隔离。
 
-### 阶段 D：浏览器与数据库（未开始）
+### 阶段 D：浏览器（未开始）
 
-接入 Playwright MCP 和 PostgreSQL MCP。Playwright 限制域名与下载，PostgreSQL 使用只读账号并限制 SQL 类型。
+接入 Playwright MCP。限制域名与下载。
 
 ### 阶段 E：运行状态与 Schema 快照（部分完成）
 
@@ -538,12 +521,12 @@ MCP_PROTOCOL_ERROR
 - Server 崩溃或超时不会中断其他 Tool 和健康接口。
 - Secret 不出现在日志、错误响应或数据库字段中。
 - Tool Schema 变化能被契约测试发现。
-- Filesystem、Playwright 和 PostgreSQL 的限制策略各有集成测试。
+- Filesystem 和 Playwright 的限制策略各有集成测试。
 - 现有本地 Tool 测试继续通过，不因 MCP 改造而失效。
 
 ## 18. 明确不做的事情
 
-首批实现不允许 Agent 从 Awesome 目录自动选择并安装项目，不运行来源不明的 `npx -y` 包，也不把数据库管理员账号交给 PostgreSQL MCP。
+首批实现不允许 Agent 从 Awesome 目录自动选择并安装项目，不运行来源不明的 `npx -y` 包。
 
 Awesome MCP Servers 只用于人工选型。真正进入生产配置的服务器必须固定仓库、版本、权限和可调用 Tool；这是整个接入方案的边界。
 

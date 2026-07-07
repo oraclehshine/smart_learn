@@ -262,15 +262,15 @@ SKILL_BY_INTENT = {
 
 | 阶段 | 建议记录位置 | 检查内容 |
 | --- | --- | --- |
-| 提示词摘取 | `prompt_extractions` | 原始提示词、摘取结果、关键词 |
-| 意图识别 | `intent_logs` | 意图类型、置信度、目标 Agent |
-| Agent 执行 | `agent_runs` | `math_agent`、执行状态、输入输出 |
-| Skill 调用 | `skill_calls` | Skill 名称、开始时间、结束状态 |
-| Tool 调用 | `tool_calls` | Tool 参数、标准结果、耗时、错误 |
-| 业务过程 | `business_process_logs` | 请求链路中的阶段输入输出 |
-| 操作记录 | `operation_logs` | 执行主体、操作类型和结果 |
+| 提示词摘取 | 业务过程日志 | 原始提示词、摘取结果、关键词 |
+| 意图识别 | 业务过程日志 | 意图类型、置信度、目标 Agent |
+| Agent 执行 | 业务过程日志 | `math_agent`、执行状态、输入输出 |
+| Skill 调用 | 业务过程日志 | Skill 名称、开始时间、结束状态 |
+| Tool 调用 | 业务过程日志 | Tool 参数、标准结果、耗时、错误 |
+| 业务过程 | process_logs.jsonl | 请求链路中的阶段输入输出 |
+| 操作记录 | operation_logs.jsonl | 执行主体、操作类型和结果 |
 
-同一个请求的日志必须使用相同 `request_id`；Agent、Skill 和 Tool 记录还应关联 `agent_run_id`。
+同一个请求的日志必须使用相同 `request_id`；Agent、Skill 和 Tool 记录还应关联 `agent_run_id`。所有日志写入本地 `data/logs/` 目录下的 JSONL 文件。
 
 ## 11. 单元测试方案
 

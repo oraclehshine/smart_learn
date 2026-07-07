@@ -3,6 +3,8 @@ from threading import RLock
 from app.tools.base import BaseTool
 from app.tools.content_asset_tools import GetContentAssetTool
 from app.tools.generation_tools import GenerateDocumentTool
+from app.tools.knowledge_tools import KnowledgeRetrievalTool
+from app.tools.mermaid_tools import MermaidMindMapTool
 from app.tools.user_tools import UpdateUserProfileTool
 from app.tools.web_search_tools import TavilyWebSearchTool
 
@@ -13,6 +15,8 @@ _TOOLS: dict[str, BaseTool] = {
     GetContentAssetTool.name: GetContentAssetTool(),
     UpdateUserProfileTool.name: UpdateUserProfileTool(),
     TavilyWebSearchTool.name: TavilyWebSearchTool(),
+    KnowledgeRetrievalTool.name: KnowledgeRetrievalTool(),
+    MermaidMindMapTool.name: MermaidMindMapTool(),
 }
 # FastAPI 请求线程、应用生命周期和测试代码可能并发访问 Registry。
 # 使用可重入锁保护“检查后写入”和批量删除，避免名称覆盖或遍历期间修改字典。
